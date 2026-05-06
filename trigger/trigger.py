@@ -1,0 +1,97 @@
+"""
+Cron Trigger Script
+Triggers the main analysis workflow via Render Workflows SDK.
+
+Auth credentials are refreshed once daily before the workflow runs.
+The refresh is the only place GitHub OAuth tokens are consumed.
+"""
+
+import asyncio
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from dotenv import load_dotenv
+from render_sdk.client import Client
+from refresh_auth import refresh_github_auth
+
+# Load .env file from parent directory (override=True ensures .env always wins
+# over any stale values already exported in the shell environment)
+env_path = Path(__file__).parent.parent / '.env'
+load_dotenv(dotenv_path=env_path, override=True)
+
+
+async def trigger_workflow():
+    """
+    Trigger the main analysis workflow.
+
+    Uses Render SDK Client in both local dev and production. The SDK automatically
+    detects RENDER_USE_LOCAL_DEV and routes requests to the local server.
+    Handles response parsing errors that may occur in local dev mode.
+    """
+    workflow_slug = os.getenv('RENDER_WORKFLOW_SLUG', 'trender-wf')
+    use_local_dev = os.getenv('RENDER_USE_LOCAL_DEV', 'false').lower() == 'true'
+    task_identifier = f"{workflow_slug}/main_analysis_task"
+
+    # Verify RENDER_API_KEY is set (SDK requires it even in local dev)
+    if not os.getenv('RENDER_API_KEY'):
+        print("Error: RENDER_API_KEY environment variable is required")
+        return None
+
+    try:
+        # Initialize the Render SDK client
+        # SDK automatically detects RENDER_USE_LOCAL_DEV and RENDER_LOCAL_DEV_URL
+        client = Client()
+
+        if use_local_dev:
+            print(f"Triggering task (LOCAL DEV): {task_identifier}")
+            local_dev_url = os.getenv('RENDER_LOCAL_DEV_URL', 'http://localhost:8120')
+            print(f"Target: {local_dev_url}")
+        else:
+            print(f"Triggering task (PRODUCTION): {task_identifier}")
+
+        # Fire-and-forget: start the task and exit immediately without waiting for completion
+        started_run = await client.workflows.start_task(
+            task_slug=task_identifier,
+            input_data=[]  # main_analysis_task takes no arguments
+        )
+
+        print(f"✓ Workflow triggered successfully at {datetime.now(timezone.utc)}")
+        print(f"  Task Run ID: {started_run.id}")
+
+        return {
+            'run_id': started_run.id,
+            'status': 'triggered',
+            'task_identifier': task_identifier
+        }
+
+    except Exception as e:
+        print(f"✗ Exception during workflow trigger: {str(e)}")
+        return None
+
+
+async def main():
+    """Refresh auth credentials then trigger the workflow."""
+    print(f"[{datetime.now(timezone.utc).isoformat()}] Starting daily run")
+
+    # Step 1: Refresh auth credentials (OAuth only — skip if using a PAT)
+    if os.getenv('GITHUB_PAT'):
+        print("✓ Using GITHUB_PAT — skipping auth refresh")
+    else:
+        print("Refreshing GitHub auth credentials...")
+        auth_ok = await refresh_github_auth()
+        if not auth_ok:
+            print("✗ Auth refresh failed - aborting workflow trigger")
+            sys.exit(1)
+        print("✓ Auth credentials refreshed")
+
+    # Step 2: Trigger the workflow
+    print("Triggering analysis workflow...")
+    result = await trigger_workflow()
+    if result is None:
+        print("✗ Workflow trigger failed")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

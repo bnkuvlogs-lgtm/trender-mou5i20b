@@ -1,0 +1,77 @@
+-- Analytics Layer - Dimensional Model
+-- Fact and dimension tables optimized for analytics queries
+
+-- =======================
+-- DIMENSION TABLES
+-- =======================
+
+-- Dimension: dim_repositories
+-- Purpose: Repository dimension with SCD Type 2 (track changes over time)
+-- Note: Render repos are identified by language='render' (no separate uses_render flag needed)
+CREATE TABLE IF NOT EXISTS dim_repositories (
+  repo_key SERIAL PRIMARY KEY,
+  repo_full_name VARCHAR(255) NOT NULL,
+  repo_url TEXT NOT NULL,
+  description TEXT,
+  readme_content TEXT,
+  language VARCHAR(50) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL,
+  render_category VARCHAR(50),
+  valid_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  valid_to TIMESTAMPTZ,
+  is_current BOOLEAN DEFAULT TRUE,
+  CONSTRAINT valid_render_category CHECK (render_category IN ('official', 'employee', 'community', 'blueprint', NULL))
+);
+
+-- Indexes for dim_repositories
+-- Unique partial index to ensure only one current version per repo
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dim_repos_name_current_unique 
+  ON dim_repositories(repo_full_name) WHERE is_current = TRUE;
+CREATE INDEX IF NOT EXISTS idx_dim_repos_language ON dim_repositories(language);
+CREATE INDEX IF NOT EXISTS idx_dim_repos_render ON dim_repositories(language) WHERE language = 'render';
+CREATE INDEX IF NOT EXISTS idx_dim_repos_valid ON dim_repositories(valid_from, valid_to);
+
+-- Dimension: dim_languages
+-- Purpose: Language dimension with metadata
+CREATE TABLE IF NOT EXISTS dim_languages (
+  language_key SERIAL PRIMARY KEY,
+  language_name VARCHAR(50) UNIQUE NOT NULL,
+  language_category VARCHAR(50), -- 'general', 'web', 'systems', etc.
+  ecosystem_size VARCHAR(20) -- 'small', 'medium', 'large'
+);
+
+-- Seed data for dim_languages
+-- Only seed the 3 target languages plus render; others will be auto-created by the workflow as needed
+INSERT INTO dim_languages (language_name, language_category, ecosystem_size) VALUES
+  ('Python', 'general', 'large'),
+  ('TypeScript', 'web', 'large'),
+  ('Go', 'systems', 'large'),
+  ('render', 'platform', 'medium')
+ON CONFLICT (language_name) DO NOTHING;
+
+-- =======================
+-- FACT TABLES
+-- =======================
+
+-- Fact: fact_repo_snapshots
+-- Purpose: Time-series metrics (daily snapshots)
+CREATE TABLE IF NOT EXISTS fact_repo_snapshots (
+  snapshot_id SERIAL PRIMARY KEY,
+  repo_key INTEGER NOT NULL REFERENCES dim_repositories(repo_key) ON DELETE CASCADE,
+  language_key INTEGER NOT NULL REFERENCES dim_languages(language_key),
+  snapshot_date DATE NOT NULL,
+  stars INTEGER NOT NULL,
+  star_velocity DECIMAL(7,2), -- stars gained per day
+  activity_score DECIMAL(7,2),
+  momentum_score DECIMAL(7,2),
+  rank_overall INTEGER,
+  rank_in_language INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(repo_key, snapshot_date)
+);
+
+-- Indexes for fact_repo_snapshots
+CREATE INDEX IF NOT EXISTS idx_fact_snapshots_date ON fact_repo_snapshots(snapshot_date DESC);
+CREATE INDEX IF NOT EXISTS idx_fact_snapshots_momentum ON fact_repo_snapshots(momentum_score DESC);
+CREATE INDEX IF NOT EXISTS idx_fact_snapshots_language ON fact_repo_snapshots(language_key, snapshot_date);
+CREATE INDEX IF NOT EXISTS idx_fact_snapshots_repo ON fact_repo_snapshots(repo_key, snapshot_date DESC);
